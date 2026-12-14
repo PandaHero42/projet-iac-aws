@@ -21,3 +21,11 @@ Création (une seule fois, avant le premier `terraform init`) : `bash scripts/cr
 
 Chaque bucket est privé (accès public bloqué), versionné et chiffré (SSE-S3 / AES256).
 C'est la seule ressource créée en dehors de Terraform : le backend doit exister avant `terraform init`.
+
+## Fiche 2 – Déploiement dev
+
+```
+cd terraform/environments/dev/network && terraform init && terraform apply
+cd ../application && terraform init && terraform apply
+```
+Destruction dans l'ordre inverse : application puis network.
