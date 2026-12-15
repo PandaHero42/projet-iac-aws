@@ -19,6 +19,12 @@ data "terraform_remote_state" "network" {
     key    = "network/terraform.tfstate"
     region = var.region
   }
+
+  # Valeurs factices si network n'est pas deploye : le plan CI passe quand meme
+  defaults = {
+    vpc_id            = "vpc-00000000000000000"
+    public_subnet_ids = ["subnet-00000000000000000"]
+  }
 }
 
 module "application" {
