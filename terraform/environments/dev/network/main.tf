@@ -17,6 +17,7 @@ locals {
 
 # Module VPC officiel : VPC + subnets + IGW + NAT + tables de routage
 module "vpc" {
+  #checkov:skip=CKV_TF_1:Module officiel du Terraform Registry, epingle par version (pas une source Git)
   source  = "terraform-aws-modules/vpc/aws"
   version = "~> 5.0"
 
