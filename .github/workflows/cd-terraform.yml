@@ -1,11 +1,9 @@
 name: CD Terraform
 
+# Workflow DYNAMIQUE : deploie uniquement les composants modifies par le merge.
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - "docs/**"
-      - "**.md"
   workflow_dispatch:
 
 permissions:
@@ -17,40 +15,43 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  dev-network:
+  detect:
+    name: detect
+    runs-on: ubuntu-latest
+    outputs:
+      networks: ${{ steps.find.outputs.networks }}
+      apps: ${{ steps.find.outputs.apps }}
+      any: ${{ steps.find.outputs.any }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: find
+        # workflow_dispatch : pas de "before" -> tous les composants
+        run: bash .github/scripts/detect.sh "${{ github.event_name == 'push' && github.event.before || 'ALL' }}" "${{ github.sha }}"
+
+  network:
+    needs: detect
+    if: needs.detect.outputs.networks != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        component: ${{ fromJson(needs.detect.outputs.networks) }}
     uses: ./.github/workflows/deploy-component.yml
     with:
-      component: terraform/environments/dev/network
-      name: dev-network
-      environment: dev
-      require_approval: false
+      component: ${{ matrix.component }}
+      networks: ${{ needs.detect.outputs.networks }}
     secrets: inherit
 
-  dev-application:
-    needs: dev-network
+  application:
+    needs: [detect, network]
+    if: always() && needs.detect.outputs.apps != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        component: ${{ fromJson(needs.detect.outputs.apps) }}
     uses: ./.github/workflows/deploy-component.yml
     with:
-      component: terraform/environments/dev/application
-      name: dev-application
-      environment: dev
-      require_approval: false # TEST fiche 4 : true temporairement, puis false
-    secrets: inherit
-
-  staging-network:
-    uses: ./.github/workflows/deploy-component.yml
-    with:
-      component: terraform/environments/staging/network
-      name: staging-network
-      environment: staging
-      require_approval: false
-    secrets: inherit
-
-  staging-application:
-    needs: staging-network
-    uses: ./.github/workflows/deploy-component.yml
-    with:
-      component: terraform/environments/staging/application
-      name: staging-application
-      environment: staging
-      require_approval: false
+      component: ${{ matrix.component }}
+      networks: ${{ needs.detect.outputs.networks }}
     secrets: inherit
