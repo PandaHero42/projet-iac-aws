@@ -1,5 +1,7 @@
 name: CI Terraform
 
+# Workflow DYNAMIQUE : aucun environnement ni composant ecrit en dur.
+# Inspire de "The only Terraform pipeline you will ever need" (Zencore), adapte a AWS.
 on:
   pull_request:
     branches: [main]
@@ -9,138 +11,58 @@ permissions:
   pull-requests: write
 
 jobs:
-  terraform:
-    name: Terraform ${{ matrix.component }}
+  detect:
+    name: detect
     runs-on: ubuntu-latest
+    outputs:
+      networks: ${{ steps.find.outputs.networks }}
+      apps: ${{ steps.find.outputs.apps }}
+      any: ${{ steps.find.outputs.any }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: find
+        run: bash .github/scripts/detect.sh "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}"
+
+  network:
+    needs: detect
+    if: needs.detect.outputs.networks != '[]'
     strategy:
       fail-fast: false
       matrix:
-        component:
-          - terraform/environments/dev/network
-          - terraform/environments/dev/application
-          - terraform/environments/staging/network
-          - terraform/environments/staging/application
-    defaults:
-      run:
-        working-directory: ${{ matrix.component }}
-    env:
-      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-      AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
-      AWS_REGION: us-east-1
-    steps:
-      - name: 1. Recuperer le code
-        uses: actions/checkout@v4
+        component: ${{ fromJson(needs.detect.outputs.networks) }}
+    uses: ./.github/workflows/ci-component.yml
+    with:
+      component: ${{ matrix.component }}
+      networks: ${{ needs.detect.outputs.networks }}
+    secrets: inherit
 
-      - name: 2. Installer Terraform
-        uses: hashicorp/setup-terraform@v3
-        with:
-          terraform_wrapper: false
-
-      - name: 3. Format (fmt -check)
-        id: fmt
-        run: terraform fmt -check -recursive -diff
-        continue-on-error: true
-
-      - name: 4. Init
-        id: init
-        run: terraform init -input=false
-        continue-on-error: true
-
-      - name: 5. Validate
-        id: validate
-        run: terraform validate -no-color
-        continue-on-error: true
-
-      - name: 6. Securite (Checkov)
-        id: checkov
-        run: |
-          pip install -q checkov
-          set +e
-          checkov -d . --framework terraform --quiet --compact > checkov.txt 2>&1
-          code=$?
-          cat checkov.txt
-          exit $code
-        continue-on-error: true
-
-      - name: 8. Plan
-        id: plan
-        run: |
-          set +e
-          terraform plan -input=false -no-color > plan.txt 2>&1
-          code=$?
-          cat plan.txt
-          exit $code
-        continue-on-error: true
-
-      - name: 9. Commentaire sur la PR
-        if: always()
-        uses: actions/github-script@v7
-        env:
-          COMPONENT: ${{ matrix.component }}
-          FMT: ${{ steps.fmt.outcome }}
-          INIT: ${{ steps.init.outcome }}
-          VALIDATE: ${{ steps.validate.outcome }}
-          CHECKOV: ${{ steps.checkov.outcome }}
-          PLAN: ${{ steps.plan.outcome }}
-        with:
-          script: |
-            const fs = require('fs');
-            const dir = process.env.COMPONENT;
-            const read = (f) => { try { return fs.readFileSync(`${dir}/${f}`, 'utf8'); } catch { return 'Non disponible'; } };
-            const icon = (o) => o === 'success' ? '✅' : (o === 'skipped' ? '⏭️' : '❌');
-            const checkovFails = read('checkov.txt').split('\n').filter(l => l.startsWith('Check:')).join('\n') || 'Aucune';
-            const plan = read('plan.txt').slice(-60000);
-            const body = `### 📂 \`${dir}\`
-
-            | Étape | Statut |
-            |---|---|
-            | Format et style (fmt) | ${icon(process.env.FMT)} |
-            | Initialisation (init) | ${icon(process.env.INIT)} |
-            | Validation (validate) | ${icon(process.env.VALIDATE)} |
-            | Sécurité (Checkov) | ${icon(process.env.CHECKOV)} |
-            | Plan | ${icon(process.env.PLAN)} |
-
-            <details><summary>Règles Checkov en échec</summary>
-
-            \`\`\`
-            ${checkovFails}
-            \`\`\`
-            </details>
-
-            <details><summary>Plan Terraform</summary>
-
-            \`\`\`terraform
-            ${plan}
-            \`\`\`
-            </details>
-
-            *Auteur : @${context.actor} · Workflow : ${context.workflow}*`;
-            await github.rest.issues.createComment({ ...context.repo, issue_number: context.issue.number, body });
-
-      - name: Echouer si une etape a echoue
-        if: always()
-        run: |
-          for o in "${{ steps.fmt.outcome }}" "${{ steps.init.outcome }}" "${{ steps.validate.outcome }}" "${{ steps.checkov.outcome }}" "${{ steps.plan.outcome }}"; do
-            if [ "$o" != "success" ]; then echo "Une etape a echoue"; exit 1; fi
-          done
+  application:
+    needs: [detect, network]
+    if: always() && needs.detect.outputs.apps != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        component: ${{ fromJson(needs.detect.outputs.apps) }}
+    uses: ./.github/workflows/ci-component.yml
+    with:
+      component: ${{ matrix.component }}
+      networks: ${{ needs.detect.outputs.networks }}
+    secrets: inherit
 
   infracost:
     name: Infracost
+    needs: detect
+    if: needs.detect.outputs.any == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
-      - name: Installer Infracost
-        uses: infracost/actions/setup@v3
+      - uses: infracost/actions/setup@v3
         with:
           api-key: ${{ secrets.INFRACOST_API_KEY }}
-
-      - name: Estimer le cout
-        run: infracost breakdown --path terraform/environments --format json --out-file /tmp/infracost.json
-
-      - name: Commenter le cout sur la PR
-        run: |
+      - run: infracost breakdown --path terraform/environments --format json --out-file /tmp/infracost.json
+      - run: |
           infracost comment github --path /tmp/infracost.json \
             --repo $GITHUB_REPOSITORY \
             --github-token ${{ github.token }} \
@@ -150,9 +72,10 @@ jobs:
   check:
     name: check
     if: always()
-    needs: [terraform, infracost]
+    needs: [detect, network, application, infracost]
     runs-on: ubuntu-latest
     steps:
       - uses: re-actors/alls-green@release/v1
         with:
+          allowed-skips: network, application, infracost
           jobs: ${{ toJSON(needs) }}

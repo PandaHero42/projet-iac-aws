@@ -6,15 +6,10 @@ on:
       component:
         type: string
         required: true
-      name:
+      networks:
+        description: "Liste JSON des composants network deployes dans ce run"
         type: string
         required: true
-      environment:
-        type: string
-        required: true
-      require_approval:
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -22,7 +17,7 @@ permissions:
 
 jobs:
   deploy:
-    name: Deploy ${{ inputs.component }}
+    name: ${{ inputs.component }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -36,20 +31,33 @@ jobs:
       - name: 1. Recuperer le code
         uses: actions/checkout@v4
 
-      - name: 2. Installer Terraform
+      - name: 2. Environnement et nom d'artefact deduits du chemin
+        id: meta
+        run: |
+          echo "env=$(echo '${{ inputs.component }}' | cut -d/ -f3)" >> "$GITHUB_OUTPUT"
+          echo "slug=$(echo '${{ inputs.component }}' | cut -d/ -f3- | tr / -)" >> "$GITHUB_OUTPUT"
+          echo "kind=$(basename '${{ inputs.component }}')" >> "$GITHUB_OUTPUT"
+
+      - name: 3. Network du meme environnement deploye ?
+        if: steps.meta.outputs.kind != 'network' && contains(fromJson(inputs.networks), format('terraform/environments/{0}/network', steps.meta.outputs.env))
+        uses: actions/download-artifact@v4
+        with:
+          name: ok-${{ steps.meta.outputs.env }}-network
+
+      - name: 4. Installer Terraform
         uses: hashicorp/setup-terraform@v3
         with:
           terraform_wrapper: false
 
-      - name: 3. Init
+      - name: 5. Init
         run: terraform init -input=false
 
-      - name: 4. Plan enregistre dans un fichier
+      - name: 6. Plan enregistre dans un fichier
         run: |
           terraform plan -input=false -no-color -out=tfplan
           terraform show -no-color tfplan > plan.txt
 
-      - name: 5. Plan lisible dans le resume du job
+      - name: 7. Plan lisible dans le resume du job
         run: |
           {
             echo "## Plan : \`${{ inputs.component }}\`"
@@ -59,24 +67,24 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: 6. Conserver le plan comme artefact
+      - name: 8. Conserver le plan comme artefact
         uses: actions/upload-artifact@v4
         with:
-          name: plan-${{ inputs.name }}-${{ github.run_attempt }}
+          name: plan-${{ steps.meta.outputs.slug }}-${{ github.run_attempt }}
           path: |
             ${{ inputs.component }}/tfplan
             ${{ inputs.component }}/plan.txt
           retention-days: 7
 
-      - name: 7. Approbation manuelle (prod uniquement)
-        if: ${{ inputs.require_approval }}
+      - name: 9. Approbation manuelle (prod uniquement)
+        if: steps.meta.outputs.env == 'prod'
         uses: trstringer/manual-approval@v1
         timeout-minutes: 30
         with:
           secret: ${{ github.token }}
           approvers: PandaHero42
           minimum-approvals: 1
-          issue-title: "Deploiement ${{ inputs.environment }} : ${{ inputs.component }}"
+          issue-title: "Deploiement prod : ${{ inputs.component }}"
           issue-body: |
             Deploiement en attente pour **${{ inputs.component }}**.
             - Commit : ${{ github.sha }}
@@ -84,10 +92,10 @@ jobs:
 
             Repondre `approve` pour deployer ou `deny` pour refuser.
 
-      - name: 8. Apply du plan enregistre
+      - name: 10. Apply du plan enregistre
         run: terraform apply -input=false -auto-approve tfplan
 
-      - name: 9. Outputs du deploiement
+      - name: 11. Outputs du deploiement
         run: |
           {
             echo "## Deploiement termine : \`${{ inputs.component }}\`"
@@ -96,3 +104,15 @@ jobs:
             terraform output -json
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 12. Marqueur de succes (network)
+        if: steps.meta.outputs.kind == 'network'
+        run: echo ok > ok.txt
+
+      - name: 13. Publier le marqueur (network)
+        if: steps.meta.outputs.kind == 'network'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ok-${{ steps.meta.outputs.env }}-network
+          path: ${{ inputs.component }}/ok.txt
+          retention-days: 1
