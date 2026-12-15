@@ -29,3 +29,5 @@ cd terraform/environments/dev/network && terraform init && terraform apply
 cd ../application && terraform init && terraform apply
 ```
 Destruction dans l'ordre inverse : application puis network.
+## Fiche 4 – Limites des workflows statiques
+Pour ajouter staging, il a fallu modifier à la main : la matrice du CI (2 chemins), le CD (2 jobs), créer les dossiers environments/staging (backend + tfvars), et bootstrapper le network staging à la main (le plan d'application lit son remote_state). Chaque nouvel environnement = mêmes modifications : limite à dépasser en fiche 5 (workflow dynamique).
