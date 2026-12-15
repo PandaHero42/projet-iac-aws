@@ -1,0 +1,98 @@
+name: Deploy component (reutilisable)
+
+on:
+  workflow_call:
+    inputs:
+      component:
+        type: string
+        required: true
+      name:
+        type: string
+        required: true
+      environment:
+        type: string
+        required: true
+      require_approval:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  issues: write # trstringer/manual-approval cree une issue
+
+jobs:
+  deploy:
+    name: Deploy ${{ inputs.component }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.component }}
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+      AWS_REGION: us-east-1
+    steps:
+      - name: 1. Recuperer le code
+        uses: actions/checkout@v4
+
+      - name: 2. Installer Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      - name: 3. Init
+        run: terraform init -input=false
+
+      - name: 4. Plan enregistre dans un fichier
+        run: |
+          terraform plan -input=false -no-color -out=tfplan
+          terraform show -no-color tfplan > plan.txt
+
+      - name: 5. Plan lisible dans le resume du job
+        run: |
+          {
+            echo "## Plan : \`${{ inputs.component }}\`"
+            echo "Commit : \`${{ github.sha }}\`"
+            echo '```terraform'
+            tail -c 60000 plan.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 6. Conserver le plan comme artefact
+        uses: actions/upload-artifact@v4
+        with:
+          name: plan-${{ inputs.name }}-${{ github.run_attempt }}
+          path: |
+            ${{ inputs.component }}/tfplan
+            ${{ inputs.component }}/plan.txt
+          retention-days: 7
+
+      - name: 7. Approbation manuelle (prod uniquement)
+        if: ${{ inputs.require_approval }}
+        uses: trstringer/manual-approval@v1
+        timeout-minutes: 30
+        with:
+          secret: ${{ github.token }}
+          approvers: PandaHero42
+          minimum-approvals: 1
+          issue-title: "Deploiement ${{ inputs.environment }} : ${{ inputs.component }}"
+          issue-body: |
+            Deploiement en attente pour **${{ inputs.component }}**.
+            - Commit : ${{ github.sha }}
+            - Run, plan et artefact : ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+            Repondre `approve` pour deployer ou `deny` pour refuser.
+
+      - name: 8. Apply du plan enregistre
+        run: terraform apply -input=false -auto-approve tfplan
+
+      - name: 9. Outputs du deploiement
+        run: |
+          {
+            echo "## Deploiement termine : \`${{ inputs.component }}\`"
+            echo "Commit \`${{ github.sha }}\` par @${{ github.actor }}"
+            echo '```json'
+            terraform output -json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

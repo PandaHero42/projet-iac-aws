@@ -18,6 +18,8 @@ jobs:
         component:
           - terraform/environments/dev/network
           - terraform/environments/dev/application
+          - terraform/environments/staging/network
+          - terraform/environments/staging/application
     defaults:
       run:
         working-directory: ${{ matrix.component }}
@@ -135,7 +137,7 @@ jobs:
           api-key: ${{ secrets.INFRACOST_API_KEY }}
 
       - name: Estimer le cout
-        run: infracost breakdown --path terraform/environments/dev --format json --out-file /tmp/infracost.json
+        run: infracost breakdown --path terraform/environments --format json --out-file /tmp/infracost.json
 
       - name: Commenter le cout sur la PR
         run: |
@@ -145,8 +147,8 @@ jobs:
             --pull-request ${{ github.event.pull_request.number }} \
             --behavior update
 
-  ci-ok:
-    name: CI OK
+  check:
+    name: check
     if: always()
     needs: [terraform, infracost]
     runs-on: ubuntu-latest
